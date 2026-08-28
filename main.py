@@ -1,270 +1,207 @@
-#!/usr/bin/env python3.11
 import os
-import logging
 import asyncio
-import sys
-from datetime import datetime
-
-# ===== ПРОКСИ ДЛЯ PYTHONANYWHERE =====
-os.environ["HTTP_PROXY"] = "http://proxy.server:3128"
-os.environ["HTTPS_PROXY"] = "http://proxy.server:3128"
-os.environ["http_proxy"] = "http://proxy.server:3128"
-os.environ["https_proxy"] = "http://proxy.server:3128"
-os.environ["REQUESTS_CA_BUNDLE"] = "/etc/ssl/certs/ca-certificates.crt"
+import logging
+from datetime import datetime, timedelta
+from typing import Dict
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ChatMemberHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    filters,
+    ContextTypes,
+)
 
-# ========== КОНФИГУРАЦИЯ ==========
-BOT_TOKEN = "8242619605:AAGq1hTdk5y5ihJz_Q55bMLI4pcIdQogpuE"
-GROUP_ID = -1001234567890  # ЗАМЕНИТЕ НА РЕАЛЬНЫЙ ID ВАШЕЙ ГРУППЫ!
+# --- НАСТРОЙКИ ---
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise ValueError("Переменная окружения BOT_TOKEN не задана! Добавь токен.")
 
-RULES_TEXT = """
-Здравствуйте, Вы собираетесь вступить в группу "Услуги Митино и окрестности".
-Ознакомьтесь пожалуйста с правилами группы
+TIME_LIMIT_HOURS = 24  # время на подтверждение
 
-ПРАВИЛА ГРУППЫ
-
-Вступая в данную группу, Вы соглашаетесь с ее правилами, обязуетесь их выполнять и предупреждены о штрафах за их нарушение
-
-📝Данная Группа создана для поиска услуг в Митино и ближайших районах (для услуг репетиторов, нянь и домашнего персонала; вакансий есть соответствующие группы. Просьба публиковать там, или это будет расцениваться как реклама).
-
-✴️ На данный момент реклама возможна только в группах Макс. Она должна быть замаркирована. 38-фз ст 18.1. Пишите в лс админам) 👩‍🔧
-
-☝️В группе возможно размещение информационных сообщений. Без выделений текста, без фото/видео/коллажа/без призывов/цен. Такое сообщение можно публиковать ОДИН раз в неделю без маркировки.
-
-🙋Просьба уважительно обращаться друг к другу.
-
-❌За рекламу в личку участникам группы, удаляем; за повторное размещение рекламы без маркировки и согласования делаем предупреждение, потом удаляем из группы.
-
-‼️Посты в группе только по теме услуг (за исключением согласованной с админами рекламы)
-
-❌Не обсуждаем объявления друг друга. Все обсуждения в ЛС или в группе для общения (ссылка у админов)!
-
-‼️Если не согласны с чем-то или увидели нарушение - пишите админам в лс.
-
-‼️‼️За содержание текста сообщений ответственны авторы сообщений. Админы за это ответственность не несут.
-
-‼️Ссылки на другие группы по согласованию с админами
-
-🚫В группе запрещено выкладывать информацию о любых денежных сборах и информацию, противоречащую законодательству Российской Федерации
-
-При несоблюдении правил группы удаление❌
-
-Подтвердите пожалуйста что ознакомлены и согласны с правилами
-"""
-
-# ========== ЛОГИРОВАНИЕ ==========
+# Включаем логирование
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
+    level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
 
-# Хранилище ожидающих пользователей
-pending_users = {}
+# --- ТЕКСТ ПРИВЕТСТВИЯ С ПРАВИЛАМИ ---
+WELCOME_TEXT = """Здравствуйте, {name}!
 
-# ========== КЛАВИАТУРА ==========
-def get_rules_keyboard():
+Вы собираетесь вступить в группу родителей района Митино, воспитывающих детей с ОВЗ, инвалидностью, молодых и взрослых инвалидов «Особое Митино», входящую в АНО «МИР ОДИН НА ВСЕХ».
+
+➡️ Вступая в группу, Вы подтверждаете, что воспитываете ребенка с ОВЗ или инвалидностью, молодого или взрослого инвалида.
+➡️ Вступая в группу, Вы подтверждаете свое согласие с требованием группы о заполнении анкеты участника, https://forms.yandex.ru/u/6a3d367702848f966f66bea6, и обязуетесь заполнить ее в течение трех рабочих дней с даты вступления в группу. Вы согласны с тем, что в случае, если анкета не будет заполнена, админы вправе удалить Вас из группы.
+➡️ Вступая в группу, Вы подтверждаете, что прочитали правила и согласны их выполнять:
+
+Правила группы:
+
+✅ Мы уважительно относимся ко всем участникам чата. В коммуникации придерживаемся принципов ненасильственного общения (нет манипуляциям, обесцениванию и другим видам психологического насилия).
+✅ Не оцениваем друг друга публично, не оскорбляем. Если хочется дать корректирующую обратную связь, лучше сделать это лично (и бережно!).
+✅ Общаясь друг с другом, мы помним, что у каждого из нас своя беда, она не может быть больше или меньше беды остальных участников чата, поэтому мы бережем нервы друг друга.
+✅ В спорах не переходим на личности, оценивающие комментарии, аргументированно отстаиваем свое мнение.
+✅ Мы переходим в личную переписку, как только обсуждение перестало быть релевантным широкому кругу родителей.
+✅ Базово мы считаем, что то, что мы пишем в чат, не выходит за его пределы без согласия автора.
+
+В группе запрещается:
+❌ размещать ссылки на сторонние сообщества/чаты/сайты без согласования с админами.
+❌ рассылать в личку участникам рекламу чего бы то ни было и кого бы то ни было.
+❌ Использовать нецензурную лексику.
+❌ Грубо оскорблять оппонента, обесценивать его достижения, его жизнь и его действия.
+❌ Продажа товаров запрещена, кроме соответствующей подгруппы.
+
+❗️ Если обсуждение всё-таки вышло за рамки правил и стало слишком горячим и активным, модератор может поставить чат на паузу (например, на час), чтобы все остыли и успели прочитать накопившиеся сообщения.
+❗️ Если участник чата грубо нарушил правила, первый раз получает предупреждение, если второй раз — немой режим на сутки, с третьего раза — удаление из группы.
+
+Надеемся, правила помогут сохранять здесь комфортную атмосферу. Пожалуйста, прежде чем написать, сверяйтесь с ними.
+
+⏰ У вас есть {hours} часа на подтверждение. Нажмите кнопку ниже."""
+
+# --- ХРАНИЛИЩЕ ---
+# user_id -> {chat_id, deadline, confirmed, message_id}
+pending_users: Dict[int, dict] = {}
+
+
+def make_keyboard():
     keyboard = [
         [
-            InlineKeyboardButton("✅ Принимаю", callback_data="accept_rules"),
-            InlineKeyboardButton("❌ Отказываюсь", callback_data="decline_rules"),
+            InlineKeyboardButton("✅ Я прочитал(а) правила и согласен(на)", callback_data="confirm_rules"),
+            InlineKeyboardButton("❌ Не согласен(на)", callback_data="reject_rules"),
         ]
     ]
     return InlineKeyboardMarkup(keyboard)
 
-# ========== ОБРАБОТЧИК НОВЫХ УЧАСТНИКОВ ==========
-async def handle_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Срабатывает при добавлении нового участника"""
-    
-    if update.chat_member.chat.id != GROUP_ID:
-        return
-    
-    old_status = update.chat_member.old_chat_member.status
-    new_status = update.chat_member.new_chat_member.status
-    
-    if old_status in ["member", "administrator", "creator"]:
-        return
-    
-    if new_status != "member":
-        return
-    
-    user = update.chat_member.new_chat_member.user
-    user_id = user.id
-    
-    await context.bot.send_message(
-        chat_id=GROUP_ID,
-        text=f"👋 Добро пожаловать, {user.mention_html()}! 📩 Я отправил правила в личку. ⏱ У тебя 60 секунд!",
-        parse_mode="HTML"
-    )
-    
-    try:
-        await context.bot.send_message(
-            chat_id=user_id,
-            text=RULES_TEXT,
-            reply_markup=get_rules_keyboard(),
-            parse_mode="HTML"
-        )
-        
-        pending_users[user_id] = {
-            "joined_at": datetime.now(),
-            "username": user.full_name,
-            "user": user
-        }
-        
-        asyncio.create_task(kick_if_no_response(context, user_id))
-        
-    except Exception as e:
-        logger.error(f"Не удалось отправить правила {user_id}: {e}")
-        await context.bot.send_message(
-            chat_id=GROUP_ID,
-            text=f"⚠️ {user.mention_html()}, напиши мне /start в личку.",
-            parse_mode="HTML"
-        )
 
-async def kick_if_no_response(context, user_id: int):
-    await asyncio.sleep(60)
-    
-    if user_id in pending_users:
+async def handle_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Срабатывает, когда в группу входит новый участник."""
+    message = update.message
+    if not message or not message.new_chat_members:
+        return
+
+    chat = message.chat
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    for member in message.new_chat_members:
+        if member.is_bot:
+            continue
+
+        user_id = member.id
+        deadline = datetime.now() + timedelta(hours=TIME_LIMIT_HOURS)
+
+        text = WELCOME_TEXT.format(name=member.full_name, hours=TIME_LIMIT_HOURS)
+
+        sent_msg = await message.reply_text(text=text, reply_markup=make_keyboard())
+
+        pending_users[user_id] = {
+            "chat_id": chat.id,
+            "deadline": deadline,
+            "confirmed": False,
+            "message_id": sent_msg.message_id,
+        }
+        logger.info(f"Новый участник {member.full_name} (id={user_id}) ожидает подтверждения до {deadline}")
+
+
+async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обрабатывает нажатия на кнопки подтверждения."""
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    data = query.data
+
+    if user_id not in pending_users:
+        await query.edit_message_text("ℹ️ Это сообщение уже неактуально.")
+        return
+
+    record = pending_users[user_id]
+    chat_id = record["chat_id"]
+
+    if data == "confirm_rules":
+        record["confirmed"] = True
+        pending_users.pop(user_id, None)
+        await query.edit_message_text("✅ Спасибо! Вы подтвердили согласие с правилами. Добро пожаловать в группу!")
+        logger.info(f"Пользователь {user_id} подтвердил правила.")
+
+    elif data == "reject_rules":
+        # Кикаем сразу при отказе
+        pending_users.pop(user_id, None)
         try:
-            pending_users.pop(user_id, {})
-            await context.bot.ban_chat_member(GROUP_ID, user_id)
-            await context.bot.unban_chat_member(GROUP_ID, user_id)
+            # ban_chat_member с параметром only_if_banned=False по умолчанию
+            # Используем unban после ban, чтобы пользователь мог вернуться позже
+            await context.bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
+            await context.bot.unban_chat_member(chat_id=chat_id, user_id=user_id)
+            await query.edit_message_text("❌ Вы отказались подтвердить правила. Вы исключены из группы.")
+            logger.info(f"Пользователь {user_id} исключён за отказ от правил.")
+        except Exception as e:
+            logger.error(f"Не удалось исключить пользователя {user_id}: {e}")
+            await query.edit_message_text("❌ Не удалось исключить. Обратитесь к админу.")
+
+
+async def check_timeouts(context: ContextTypes.DEFAULT_TYPE):
+    """Фоновая задача: раз в минуту проверяет просроченные подтверждения."""
+    now = datetime.now()
+    to_remove = []
+
+    for user_id, record in pending_users.items():
+        if record["confirmed"]:
+            continue
+        if now > record["deadline"]:
+            to_remove.append(user_id)
+
+    for user_id in to_remove:
+        record = pending_users.pop(user_id)
+        chat_id = record["chat_id"]
+        try:
+            await context.bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
+            await context.bot.unban_chat_member(chat_id=chat_id, user_id=user_id)
+            logger.info(f"Пользователь {user_id} исключён: не подтвердил правила за {TIME_LIMIT_HOURS} ч.")
+            # Пытаемся уведомить в чате
             await context.bot.send_message(
-                chat_id=GROUP_ID,
-                text=f"🚫 Пользователь исключен (не принял правила)."
+                chat_id=chat_id,
+                text=f"⏰ Участник не подтвердил правила за {TIME_LIMIT_HOURS} часов и был удалён из группы.",
             )
         except Exception as e:
-            logger.error(f"Не удалось исключить {user_id}: {e}")
+            logger.error(f"Не удалось исключить просрочившего пользователя {user_id}: {e}")
 
-# ========== КНОПКИ ==========
-async def accept_rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    
-    user_id = query.from_user.id
-    
-    if user_id not in pending_users:
-        await query.edit_message_text("Вы уже приняли правила!")
+
+async def block_unconfirmed_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Удаляет сообщения от неподтвердивших участников."""
+    message = update.message
+    if not message:
         return
-    
-    pending_users.pop(user_id, {})
-    await query.edit_message_text("✅ Правила приняты! Добро пожаловать! 🎉")
-    await context.bot.send_message(
-        chat_id=GROUP_ID,
-        text=f"✅ {query.from_user.mention_html()} принял правила!",
-        parse_mode="HTML"
-    )
 
-async def decline_rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    
-    user_id = query.from_user.id
-    
-    if user_id not in pending_users:
-        await query.edit_message_text("Вы уже приняли или отклонили правила!")
-        return
-    
-    pending_users.pop(user_id, {})
-    
-    try:
-        await context.bot.ban_chat_member(GROUP_ID, user_id)
-        await context.bot.unban_chat_member(GROUP_ID, user_id)
-        await query.edit_message_text("❌ Вы отказались от правил и исключены.")
-        await context.bot.send_message(
-            chat_id=GROUP_ID,
-            text=f"🚫 {query.from_user.mention_html()} отказался от правил.",
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logger.error(f"Ошибка при исключении {user_id}: {e}")
+    user_id = message.from_user.id
+    if user_id in pending_users and not pending_users[user_id]["confirmed"]:
+        try:
+            await message.delete()
+            logger.info(f"Удалено сообщение от неподтвердившего пользователя {user_id}")
+        except Exception as e:
+            logger.error(f"Не удалось удалить сообщение от {user_id}: {e}")
 
-# ========== КОМАНДЫ ==========
-async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    
-    if user_id in pending_users:
-        await update.message.reply_text(
-            text=RULES_TEXT,
-            reply_markup=get_rules_keyboard(),
-            parse_mode="HTML"
-        )
-    else:
-        await update.message.reply_text(
-            "👋 Привет! Я бот для проверки правил группы.\n\n"
-            "Если вы новый участник, я отправлю вам правила в личные сообщения."
-        )
-
-async def rules_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        member = await context.bot.get_chat_member(GROUP_ID, update.effective_user.id)
-        if member.status in ["member", "administrator", "creator"]:
-            await update.message.reply_text(RULES_TEXT, parse_mode="HTML")
-        else:
-            await update.message.reply_text("❌ Вы не участник группы.")
-    except Exception as e:
-        await update.message.reply_text("❌ Ошибка. Проверьте настройки.")
-
-async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        member = await context.bot.get_chat_member(GROUP_ID, update.effective_user.id)
-        if member.status not in ["administrator", "creator"]:
-            await update.message.reply_text("❌ Только администраторы могут использовать эту команду.")
-            return
-    except:
-        await update.message.reply_text("❌ Ошибка.")
-        return
-    
-    count = len(pending_users)
-    if count == 0:
-        await update.message.reply_text("📊 Нет ожидающих.")
-    else:
-        users_list = "\n".join([f"• {data['username']}" for data in pending_users.values()])
-        await update.message.reply_text(f"📊 Ожидают: {count}\n\n{users_list}")
-
-# ========== АЛЬТЕРНАТИВНЫЙ ЗАПУСК (ЧЕРЕЗ ASYNCIO) ==========
-async def run_bot():
-    """Запуск бота через asyncio"""
-    application = Application.builder().token(BOT_TOKEN).build()
-    
-    application.add_handler(ChatMemberHandler(handle_new_member, ChatMemberHandler.CHAT_MEMBER))
-    application.add_handler(CallbackQueryHandler(accept_rules, pattern="accept_rules"))
-    application.add_handler(CallbackQueryHandler(decline_rules, pattern="decline_rules"))
-    application.add_handler(CommandHandler("start", start_command))
-    application.add_handler(CommandHandler("rules", rules_command))
-    application.add_handler(CommandHandler("stats", stats_command))
-    
-    logger.info("🚀 Бот запускается...")
-    
-    # Инициализация и запуск
-    await application.initialize()
-    await application.start()
-    await application.updater.start_polling()
-    
-    logger.info("✅ Бот успешно запущен! Ожидаю новых участников...")
-    
-    # Держим бота активным
-    try:
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        logger.info("⏹ Бот остановлен")
-    finally:
-        await application.updater.stop()
-        await application.stop()
-        await application.shutdown()
 
 def main():
-    """Главная функция"""
-    try:
-        asyncio.run(run_bot())
-    except KeyboardInterrupt:
-        logger.info("⏹ Бот остановлен пользователем")
-    except Exception as e:
-        logger.error(f"❌ Ошибка: {e}")
-        sys.exit(1)
+    application = Application.builder().token(BOT_TOKEN).build()
+
+    # Обработчик новых участников
+    application.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, handle_new_member))
+
+    # Обработчик кнопок
+    application.add_handler(CallbackQueryHandler(handle_callback))
+
+    # Блокировка сообщений до подтверждения
+    application.add_handler(MessageHandler(filters.ALL & ~filters.StatusUpdate.ALL, block_unconfirmed_messages))
+
+    # Фоновая проверка таймаутов — каждые 60 секунд
+    job_queue = application.job_queue
+    job_queue.run_repeating(check_timeouts, interval=60, first=10)
+
+    print("🤖 Бот запущен...")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
 
 if __name__ == "__main__":
     main()
